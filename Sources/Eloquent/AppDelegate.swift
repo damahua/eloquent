@@ -86,10 +86,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Floating Panel
 
     private func setupPanel() {
-        let view = ResponseView(state: state) { [weak self] in
-            self?.rescan()
-        }
-        panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 520))
+        let view = ResponseView(
+            state: state,
+            onRescan: { [weak self] in self?.rescan() },
+            onClose: { [weak self] in self?.hidePanel() },
+            onMinimize: { [weak self] in self?.panel.miniaturize(nil) },
+            onNewSession: { [weak self] in self?.newSession() }
+        )
+        panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 580))
         panel.contentView = NSHostingView(rootView: view)
         NSLog("[Eloquent] Panel created")
     }
@@ -171,30 +175,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.isAnalyzing = true
         state.generatedResponse = ""
 
-        // Show panel immediately with "Capturing..." spinner
-        showPanel()
+        // Hide panel during capture so it doesn't appear in screenshot
+        panel.orderOut(nil)
 
-        // Capture + OCR on background thread
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // Brief delay to ensure panel is fully hidden before capture
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self = self else { return }
 
-            guard let image = ScreenCapture.captureMainDisplay() else {
-                NSLog("[Eloquent] Screen capture returned nil")
-                DispatchQueue.main.async {
+            ScreenCapture.captureMainDisplay { [weak self] image in
+                guard let self = self else { return }
+
+                // Show the panel now that capture is done
+                self.showPanel()
+
+                guard let image = image else {
+                    NSLog("[Eloquent] Screen capture returned nil")
                     self.state.isAnalyzing = false
-                    self.state.platform = "Screen capture failed"
+                    self.state.platform = "Screen capture failed — check Screen Recording permission"
+                    return
                 }
-                return
-            }
 
-            NSLog("[Eloquent] Screenshot OK, running OCR...")
-            let text = ScreenCapture.extractTextSync(from: image)
-            NSLog("[Eloquent] OCR done: %d chars", text.count)
-
-            DispatchQueue.main.async {
-                self.state.ocrText = text
-                self.state.platform = ConversationState.detectPlatform(from: text)
-                self.state.isAnalyzing = false
+                // OCR on background thread, UI update on main
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let text = ScreenCapture.extractTextSync(from: image)
+                    DispatchQueue.main.async {
+                        self.state.ocrText = text
+                        self.state.platform = ConversationState.detectPlatform(from: text)
+                        self.state.isAnalyzing = false
+                        if text.isEmpty {
+                            self.state.platform = "Screen captured but OCR found no text"
+                        }
+                    }
+                }
             }
         }
     }
@@ -203,27 +215,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.isAnalyzing = true
         panel.orderOut(nil)
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) { [weak self] in
+        // Brief delay so the panel is gone before capture
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self = self else { return }
 
-            guard let image = ScreenCapture.captureMainDisplay() else {
-                DispatchQueue.main.async {
+            ScreenCapture.captureMainDisplay { [weak self] image in
+                guard let self = self else { return }
+
+                guard let image = image else {
                     self.state.isAnalyzing = false
                     self.showPanel()
+                    return
                 }
-                return
-            }
 
-            let text = ScreenCapture.extractTextSync(from: image)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let text = ScreenCapture.extractTextSync(from: image)
+                    DispatchQueue.main.async {
+                        self.state.ocrText = text
+                        self.state.platform = ConversationState.detectPlatform(from: text)
+                        self.state.isAnalyzing = false
+                        self.showPanel()
 
-            DispatchQueue.main.async {
-                self.state.ocrText = text
-                self.state.platform = ConversationState.detectPlatform(from: text)
-                self.state.isAnalyzing = false
-                self.showPanel()
-
-                if let style = self.state.selectedStyle {
-                    self.state.generate(style: style)
+                        if let style = self.state.selectedStyle {
+                            self.state.generate(style: style)
+                        }
+                    }
                 }
             }
         }
@@ -236,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let frame = screen.visibleFrame
         let x = frame.maxX - 420
-        let y = frame.midY - 260
+        let y = frame.midY - 290
         NSLog("[Eloquent] showPanel at (%.0f, %.0f)", x, y)
         panel.setFrameOrigin(NSPoint(x: x, y: y))
         panel.orderFrontRegardless()

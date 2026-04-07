@@ -3,6 +3,9 @@ import SwiftUI
 struct ResponseView: View {
     @ObservedObject var state: ConversationState
     let onRescan: () -> Void
+    var onClose: (() -> Void)?
+    var onMinimize: (() -> Void)?
+    var onNewSession: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,7 +18,7 @@ struct ResponseView: View {
                 contentArea
             }
         }
-        .frame(width: 400, height: 520)
+        .frame(width: 400, height: 580)
         .background(.ultraThinMaterial)
         .preferredColorScheme(.dark)
     }
@@ -36,7 +39,7 @@ struct ResponseView: View {
                 platformBadge
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.top, 14)
         .padding(.bottom, 10)
     }
@@ -74,6 +77,9 @@ struct ResponseView: View {
                 VStack(spacing: 16) {
                     styleSelector
                     responseDisplay
+                    if !state.generatedResponse.isEmpty && !state.isGenerating {
+                        requirementInput
+                    }
                 }
                 .padding(20)
             }
@@ -81,6 +87,8 @@ struct ResponseView: View {
             if !state.generatedResponse.isEmpty || state.isGenerating {
                 Divider().opacity(0.3)
                 actionBar
+                Divider().opacity(0.3)
+                newSessionBar
             }
         }
     }
@@ -95,7 +103,7 @@ struct ResponseView: View {
                 .tracking(1)
 
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5),
                 spacing: 8
             ) {
                 ForEach(ResponseStyle.allCases) { style in
@@ -114,7 +122,9 @@ struct ResponseView: View {
                 Image(systemName: style.icon)
                     .font(.system(size: 13))
                 Text(style.label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
@@ -149,12 +159,31 @@ struct ResponseView: View {
     }
 
     private var responseCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(state.generatedResponse)
                 .font(.system(size: 14))
                 .lineSpacing(5)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack {
+                Spacer()
+                Button {
+                    _ = state.copyResponse()
+                } label: {
+                    Label(
+                        state.showCopied ? "Copied!" : "Copy",
+                        systemImage: state.showCopied ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(state.showCopied ? .green : .secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            }
         }
         .padding(16)
         .background(Color.white.opacity(0.04))
@@ -163,6 +192,27 @@ struct ResponseView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.white.opacity(0.06), lineWidth: 1)
         )
+    }
+
+    // MARK: - Requirement Input
+
+    private var requirementInput: some View {
+        HStack(spacing: 8) {
+            TextField("Add requirements for regeneration...", text: $state.customRequirement)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                )
+                .onSubmit {
+                    state.refresh()
+                }
+        }
     }
 
     // MARK: - Action Bar
@@ -178,7 +228,7 @@ struct ResponseView: View {
             actionButton(
                 label: state.showCopied ? "Copied!" : "Copy",
                 icon: state.showCopied ? "checkmark" : "doc.on.doc",
-                action: { state.copyResponse() }
+                action: { _ = state.copyResponse() }
             )
 
             Toggle(isOn: Binding(
@@ -203,6 +253,26 @@ struct ResponseView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
+    }
+
+    // MARK: - New Session Bar
+
+    private var newSessionBar: some View {
+        Button {
+            onNewSession?()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11))
+                Text("New Session")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .background(Color.white.opacity(0.02))
     }
 
     private func actionButton(

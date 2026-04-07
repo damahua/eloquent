@@ -4,7 +4,7 @@ import Combine
 // MARK: - Response Style
 
 enum ResponseStyle: String, CaseIterable, Identifiable {
-    case witty, smart, professional, challenge, lawyer, picky, diplomatic, direct
+    case witty, smart, professional, challenge, lawyer, picky, diplomatic, direct, grateful, short
 
     var id: String { rawValue }
 
@@ -20,6 +20,8 @@ enum ResponseStyle: String, CaseIterable, Identifiable {
         case .picky:        return "magnifyingglass"
         case .diplomatic:   return "hand.raised"
         case .direct:       return "bolt"
+        case .grateful:     return "heart"
+        case .short:        return "text.alignleft"
         }
     }
 
@@ -33,6 +35,8 @@ enum ResponseStyle: String, CaseIterable, Identifiable {
         case .picky:        return .yellow
         case .diplomatic:   return .green
         case .direct:       return .pink
+        case .grateful:     return .mint
+        case .short:        return .indigo
         }
     }
 }
@@ -49,6 +53,7 @@ class ConversationState: ObservableObject {
     @Published var isVisible = false
     @Published var showCopied = false
     @Published var autoScanEnabled = false
+    @Published var customRequirement = ""
 
     private var history: [(style: String, response: String)] = []
     private var autoScanTimer: Timer?
@@ -58,19 +63,21 @@ class ConversationState: ObservableObject {
 
     // MARK: Actions
 
-    func generate(style: ResponseStyle) {
+    func generate(style: ResponseStyle, requirement: String? = nil) {
         selectedStyle = style
         isGenerating = true
         generatedResponse = ""
 
         let currentOCR = ocrText
         let currentHistory = history
+        let req = requirement ?? (customRequirement.isEmpty ? nil : customRequirement)
 
         Task {
             let response = await ClaudeService.shared.generateResponse(
                 ocrText: currentOCR,
                 style: style.rawValue,
-                history: currentHistory
+                history: currentHistory,
+                requirement: req
             )
             await MainActor.run {
                 self.generatedResponse = response
@@ -85,14 +92,17 @@ class ConversationState: ObservableObject {
         generate(style: style)
     }
 
-    func copyResponse() {
-        guard !generatedResponse.isEmpty else { return }
+    func copyResponse() -> Bool {
+        guard !generatedResponse.isEmpty else { return false }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(generatedResponse, forType: .string)
-        showCopied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            self?.showCopied = false
+        let success = NSPasteboard.general.setString(generatedResponse, forType: .string)
+        if success {
+            showCopied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.showCopied = false
+            }
         }
+        return success
     }
 
     func resetSession() {
@@ -102,6 +112,7 @@ class ConversationState: ObservableObject {
         generatedResponse = ""
         isGenerating = false
         isAnalyzing = false
+        customRequirement = ""
         history = []
         setAutoScan(false)
         Task { await ClaudeService.shared.resetSession() }

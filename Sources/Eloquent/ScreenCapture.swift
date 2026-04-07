@@ -4,55 +4,61 @@ import Vision
 
 enum ScreenCapture {
 
-    /// Capture the main display using ScreenCaptureKit (macOS 14+).
-    static func captureMainDisplay() -> CGImage? {
-        var result: CGImage?
-        let semaphore = DispatchSemaphore(value: 0)
+    /// Capture the main display using ScreenCaptureKit.
+    /// Calls completion on the main thread with the captured image (or nil on failure).
+    static func captureMainDisplay(completion: @escaping (CGImage?) -> Void) {
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
+            if let error = error {
+                NSLog("[Eloquent] SCShareableContent error: %@", error.localizedDescription)
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
 
-        Task {
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let content = content, let display = content.displays.first else {
+                NSLog("[Eloquent] No displays found")
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
 
-                guard let display = content.displays.first else {
-                    NSLog("[Eloquent] No displays found")
-                    semaphore.signal()
+            // Exclude our own windows so the panel doesn't appear in capture
+            // Match by bundle ID or by process ID (for non-bundled executables)
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let excludeWindows = content.windows.filter {
+                $0.owningApplication?.bundleIdentifier == "com.eloquent.app"
+                || $0.owningApplication?.processID == myPID
+            }
+
+            let filter = SCContentFilter(display: display, excludingWindows: excludeWindows)
+
+            let config = SCStreamConfiguration()
+            config.width = display.width * 2   // Retina
+            config.height = display.height * 2
+            config.capturesAudio = false
+            config.showsCursor = false
+
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, error in
+                if let error = error {
+                    NSLog("[Eloquent] captureImage error: %@", error.localizedDescription)
+                    DispatchQueue.main.async { completion(nil) }
                     return
                 }
 
-                // Exclude our own app's windows
-                let eloquentWindows = content.windows.filter {
-                    $0.owningApplication?.bundleIdentifier == "com.eloquent.app"
+                guard let image = image else {
+                    NSLog("[Eloquent] captureImage returned nil")
+                    DispatchQueue.main.async { completion(nil) }
+                    return
                 }
 
-                let filter = SCContentFilter(
-                    display: display,
-                    excludingWindows: eloquentWindows
-                )
+                NSLog("[Eloquent] Screenshot OK: %dx%d", image.width, image.height)
 
-                let config = SCStreamConfiguration()
-                config.width = display.width * 2   // Retina
-                config.height = display.height * 2
-                config.capturesAudio = false
-                config.showsCursor = false
+                // Debug: save screenshot so we can verify
+                #if DEBUG
+                saveDebugScreenshot(image)
+                #endif
 
-                let image = try await SCScreenshotManager.captureImage(
-                    contentFilter: filter,
-                    configuration: config
-                )
-                result = image
-                NSLog("[Eloquent] Screenshot captured: %dx%d", image.width, image.height)
-            } catch {
-                NSLog("[Eloquent] ScreenCaptureKit error: %@", error.localizedDescription)
+                DispatchQueue.main.async { completion(image) }
             }
-            semaphore.signal()
         }
-
-        // Wait up to 5 seconds for the capture
-        let timeout = semaphore.wait(timeout: .now() + 5.0)
-        if timeout == .timedOut {
-            NSLog("[Eloquent] Screenshot timed out")
-        }
-        return result
     }
 
     /// Synchronous OCR — call from a background thread.
@@ -80,6 +86,16 @@ enum ScreenCapture {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([request])
 
+        NSLog("[Eloquent] OCR result: %d chars", resultText.count)
         return String(resultText.prefix(4000))
+    }
+
+    // Save screenshot to /tmp for debugging
+    private static func saveDebugScreenshot(_ image: CGImage) {
+        let url = URL(fileURLWithPath: "/tmp/eloquent-debug-screenshot.png")
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+        NSLog("[Eloquent] Debug screenshot saved to %@", url.path)
     }
 }
